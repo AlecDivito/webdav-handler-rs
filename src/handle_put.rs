@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::error::Error as StdError;
 use std::io;
 
@@ -17,65 +16,14 @@ use crate::{DavError, DavResult};
 
 const SABRE: &'static str = "application/x-sabredav-partialupdate";
 
-#[allow(unused)]
-struct FrameError<T> {
-    frame: Frame<T>,
-}
 
-impl<T> FrameError<T> {
-    #[allow(unused)]
-    fn new(frame: Frame<T>) -> Self {
-        Self { frame }
-    }
-}
-
-impl<T> std::fmt::Display for FrameError<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Non-data frame encountered")
-    }
-}
-
-impl<T> std::fmt::Debug for FrameError<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Non-data frame encountered")
-    }
-}
-
-impl<T> std::error::Error for FrameError<T> {}
-
-// This is a nice hack. If the type 'E' is actually an io::Error or a Box<io::Error>,
-// convert it back into a real io::Error. If it is a DavError or a Box<DavError>,
-// use its Into<io::Error> impl. Otherwise just wrap the error in io::Error::new.
-//
-// If we had specialization this would look a lot prettier.
-//
-// Also, this is senseless. It's not as if we _do_ anything with the
-// io::Error, other than noticing "oops an error occured".
-fn to_ioerror<E>(err: E) -> io::Error
-where
-    E: StdError + Sync + Send + 'static,
-{
-    let e = &err as &dyn Any;
-    if e.is::<io::Error>() || e.is::<Box<io::Error>>() {
-        let err = Box::new(err) as Box<dyn Any>;
-        match err.downcast::<io::Error>() {
-            Ok(e) => *e,
-            Err(e) => match e.downcast::<Box<io::Error>>() {
-                Ok(e) => *(*e),
-                Err(_) => io::ErrorKind::Other.into(),
-            },
-        }
-    } else if e.is::<DavError>() || e.is::<Box<DavError>>() {
-        let err = Box::new(err) as Box<dyn Any>;
-        match err.downcast::<DavError>() {
-            Ok(e) => (*e).into(),
-            Err(e) => match e.downcast::<Box<DavError>>() {
-                Ok(e) => (*(*e)).into(),
-                Err(_) => io::ErrorKind::Other.into(),
-            },
-        }
+fn to_ioerror_frame<T>(frame: Frame<T>) -> io::Error {
+    // Check what type of frame this is and provide appropriate error
+    if frame.is_trailers() {
+        io::Error::new(io::ErrorKind::InvalidData, "Unexpected trailers frame encountered")
     } else {
-        io::Error::new(io::ErrorKind::Other, err)
+        // Could be other frame types in the future, but for now treat as non-data
+        io::Error::new(io::ErrorKind::InvalidData, "Non-data frame encountered")
     }
 }
 
@@ -239,7 +187,7 @@ impl crate::DavInner {
         while let Some(Ok(frame)) = body.frame().await {
             let mut buf = frame
                 .into_data()
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Non-data frame"))?;
+                .map_err(to_ioerror_frame)?;
             let buflen = buf.remaining();
             total += buflen as u64;
             // consistency check.
