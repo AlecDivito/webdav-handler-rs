@@ -11,6 +11,7 @@ use futures::stream::Stream;
 use headers::HeaderMapExt;
 use http::{Request, Response, StatusCode};
 use http_body::Body as HttpBody;
+use http_body_util::BodyExt;
 
 use crate::body::{Body, StreamBody};
 use crate::davheaders;
@@ -38,24 +39,24 @@ pub struct DavHandler {
 #[derive(Default)]
 pub struct DavConfig {
     // Prefix to be stripped off when handling request.
-    pub(crate) prefix:        Option<String>,
+    pub(crate) prefix: Option<String>,
     // Filesystem backend.
-    pub(crate) fs:            Option<Box<dyn DavFileSystem>>,
+    pub(crate) fs: Option<Box<dyn DavFileSystem>>,
     // Locksystem backend.
-    pub(crate) ls:            Option<Box<dyn DavLockSystem>>,
+    pub(crate) ls: Option<Box<dyn DavLockSystem>>,
     // Set of allowed methods (None means "all methods")
-    pub(crate) allow:         Option<DavMethodSet>,
+    pub(crate) allow: Option<DavMethodSet>,
     // Principal is webdav speak for "user", used to give locks an owner (if a locksystem is
     // active).
-    pub(crate) principal:     Option<String>,
+    pub(crate) principal: Option<String>,
     // Hide symbolic links? `None` maps to `true`.
     pub(crate) hide_symlinks: Option<bool>,
     // Does GET on a directory return indexes.
-    pub(crate) autoindex:     Option<bool>,
+    pub(crate) autoindex: Option<bool>,
     // Localtime for directory indexes
-    pub(crate) utcoffset:     Option<UtcOffset>,
+    pub(crate) utcoffset: Option<UtcOffset>,
     // index.html
-    pub(crate) indexfile:     Option<String>,
+    pub(crate) indexfile: Option<String>,
 }
 
 impl DavConfig {
@@ -134,15 +135,15 @@ impl DavConfig {
 
     fn merge(&self, new: DavConfig) -> DavConfig {
         DavConfig {
-            prefix:        new.prefix.or(self.prefix.clone()),
-            fs:            new.fs.or(self.fs.clone()),
-            ls:            new.ls.or(self.ls.clone()),
-            allow:         new.allow.or(self.allow.clone()),
-            principal:     new.principal.or(self.principal.clone()),
+            prefix: new.prefix.or(self.prefix.clone()),
+            fs: new.fs.or(self.fs.clone()),
+            ls: new.ls.or(self.ls.clone()),
+            allow: new.allow.or(self.allow.clone()),
+            principal: new.principal.or(self.principal.clone()),
             hide_symlinks: new.hide_symlinks.or(self.hide_symlinks.clone()),
-            autoindex:     new.autoindex.or(self.autoindex.clone()),
-            utcoffset:     new.utcoffset,
-            indexfile:     new.indexfile.or(self.indexfile.clone()),
+            autoindex: new.autoindex.or(self.autoindex.clone()),
+            utcoffset: new.utcoffset,
+            indexfile: new.indexfile.or(self.indexfile.clone()),
         }
     }
 }
@@ -152,29 +153,29 @@ impl DavConfig {
 // At the start of the request, DavConfig is used to generate
 // a DavInner struct. DavInner::handle then handles the request.
 pub(crate) struct DavInner {
-    pub prefix:        String,
-    pub fs:            Box<dyn DavFileSystem>,
-    pub ls:            Option<Box<dyn DavLockSystem>>,
-    pub allow:         Option<DavMethodSet>,
-    pub principal:     Option<String>,
+    pub prefix: String,
+    pub fs: Box<dyn DavFileSystem>,
+    pub ls: Option<Box<dyn DavLockSystem>>,
+    pub allow: Option<DavMethodSet>,
+    pub principal: Option<String>,
     pub hide_symlinks: Option<bool>,
-    pub autoindex:     Option<bool>,
-    pub utcoffset:     Option<UtcOffset>,
-    pub indexfile:     Option<String>,
+    pub autoindex: Option<bool>,
+    pub utcoffset: Option<UtcOffset>,
+    pub indexfile: Option<String>,
 }
 
 impl From<DavConfig> for DavInner {
     fn from(cfg: DavConfig) -> Self {
         DavInner {
-            prefix:        cfg.prefix.unwrap_or("".to_string()),
-            fs:            cfg.fs.unwrap_or(VoidFs::new()),
-            ls:            cfg.ls,
-            allow:         cfg.allow,
-            principal:     cfg.principal,
+            prefix: cfg.prefix.unwrap_or("".to_string()),
+            fs: cfg.fs.unwrap_or(VoidFs::new()),
+            ls: cfg.ls,
+            allow: cfg.allow,
+            principal: cfg.principal,
             hide_symlinks: cfg.hide_symlinks,
-            autoindex:     cfg.autoindex,
-            utcoffset:     cfg.utcoffset,
-            indexfile:     cfg.indexfile,
+            autoindex: cfg.autoindex,
+            utcoffset: cfg.utcoffset,
+            indexfile: cfg.indexfile,
         }
     }
 }
@@ -182,19 +183,19 @@ impl From<DavConfig> for DavInner {
 impl From<&DavConfig> for DavInner {
     fn from(cfg: &DavConfig) -> Self {
         DavInner {
-            prefix:        cfg
+            prefix: cfg
                 .prefix
                 .as_ref()
                 .map(|p| p.to_owned())
                 .unwrap_or("".to_string()),
-            fs:            cfg.fs.clone().unwrap(),
-            ls:            cfg.ls.clone(),
-            allow:         cfg.allow,
-            principal:     cfg.principal.clone(),
+            fs: cfg.fs.clone().unwrap(),
+            ls: cfg.ls.clone(),
+            allow: cfg.allow,
+            principal: cfg.principal.clone(),
             hide_symlinks: cfg.hide_symlinks.clone(),
-            autoindex:     cfg.autoindex.clone(),
-            utcoffset:     cfg.utcoffset,
-            indexfile:     cfg.indexfile.clone(),
+            autoindex: cfg.autoindex.clone(),
+            utcoffset: cfg.utcoffset,
+            indexfile: cfg.indexfile.clone(),
         }
     }
 }
@@ -202,15 +203,15 @@ impl From<&DavConfig> for DavInner {
 impl Clone for DavInner {
     fn clone(&self) -> Self {
         DavInner {
-            prefix:        self.prefix.clone(),
-            fs:            self.fs.clone(),
-            ls:            self.ls.clone(),
-            allow:         self.allow.clone(),
-            principal:     self.principal.clone(),
+            prefix: self.prefix.clone(),
+            fs: self.fs.clone(),
+            ls: self.ls.clone(),
+            allow: self.allow.clone(),
+            principal: self.principal.clone(),
             hide_symlinks: self.hide_symlinks.clone(),
-            autoindex:     self.autoindex.clone(),
-            utcoffset:     self.utcoffset,
-            indexfile:     self.indexfile.clone(),
+            autoindex: self.autoindex.clone(),
+            utcoffset: self.utcoffset,
+            indexfile: self.indexfile.clone(),
         }
     }
 }
@@ -238,7 +239,7 @@ impl DavHandler {
     where
         ReqData: Buf + Send + 'static,
         ReqError: StdError + Send + Sync + 'static,
-        ReqBody: HttpBody<Data = ReqData, Error = ReqError>,
+        ReqBody: HttpBody<Data = ReqData, Error = ReqError> + Unpin,
     {
         let inner = DavInner::from(&*self.config);
         inner.handle(req).await
@@ -259,7 +260,7 @@ impl DavHandler {
     where
         ReqData: Buf + Send + 'static,
         ReqError: StdError + Send + Sync + 'static,
-        ReqBody: HttpBody<Data = ReqData, Error = ReqError>,
+        ReqBody: HttpBody<Data = ReqData, Error = ReqError> + Unpin,
     {
         let inner = DavInner::from(self.config.merge(config));
         inner.handle(req).await
@@ -273,7 +274,7 @@ impl DavHandler {
     where
         ReqData: Buf + Send + 'static,
         ReqError: StdError + Send + Sync + 'static,
-        ReqBody: Stream<Item = Result<ReqData, ReqError>>,
+        ReqBody: Stream<Item = Result<ReqData, ReqError>> + Unpin,
     {
         let req = {
             let (parts, body) = req.into_parts();
@@ -293,7 +294,7 @@ impl DavHandler {
     where
         ReqData: Buf + Send + 'static,
         ReqError: StdError + Send + Sync + 'static,
-        ReqBody: Stream<Item = Result<ReqData, ReqError>>,
+        ReqBody: Stream<Item = Result<ReqData, ReqError>> + Unpin,
     {
         let req = {
             let (parts, body) = req.into_parts();
@@ -324,8 +325,7 @@ impl DavInner {
         res: &mut Response<Body>,
         path: &mut DavPath,
         meta: Box<dyn DavMetaData>,
-    ) -> Box<dyn DavMetaData>
-    {
+    ) -> Box<dyn DavMetaData> {
         if meta.is_dir() && !path.is_collection() {
             path.add_slash();
             let newloc = path.with_prefix().as_url_string();
@@ -342,33 +342,42 @@ impl DavInner {
         max_size: usize,
     ) -> DavResult<Vec<u8>>
     where
-        ReqBody: HttpBody<Data = ReqData, Error = ReqError>,
+        ReqBody: HttpBody<Data = ReqData, Error = ReqError> + Unpin,
         ReqData: Buf + Send + 'static,
         ReqError: StdError + Send + Sync + 'static,
     {
         let mut data = Vec::new();
-        pin_utils::pin_mut!(body);
-        while let Some(res) = body.data().await {
-            let mut buf = res.map_err(|_| {
+        let mut body = body;
+
+        while let Some(frame) = body.frame().await {
+            let frame = frame.map_err(|_| {
                 DavError::IoError(io::Error::new(io::ErrorKind::UnexpectedEof, "UnexpectedEof"))
             })?;
-            while buf.has_remaining() {
-                if data.len() + buf.remaining() > max_size {
-                    return Err(StatusCode::PAYLOAD_TOO_LARGE.into());
-                }
-                let b = buf.chunk();
-                let l = b.len();
-                data.extend_from_slice(b);
-                buf.advance(l);
+
+            match frame.into_data() {
+                Ok(mut buf) => {
+                    while buf.has_remaining() {
+                        if data.len() + buf.remaining() > max_size {
+                            return Err(StatusCode::PAYLOAD_TOO_LARGE.into());
+                        }
+                        let chunk = buf.chunk();
+                        data.extend_from_slice(chunk);
+                        buf.advance(chunk.len());
+                    }
+                },
+                Err(_frame) => {
+                    // trailers or non-data frame → ignore
+                },
             }
         }
+
         Ok(data)
     }
 
     // internal dispatcher.
     async fn handle<ReqBody, ReqData, ReqError>(self, req: Request<ReqBody>) -> Response<Body>
     where
-        ReqBody: HttpBody<Data = ReqData, Error = ReqError>,
+        ReqBody: HttpBody<Data = ReqData, Error = ReqError> + Unpin,
         ReqData: Buf + Send + 'static,
         ReqError: StdError + Send + Sync + 'static,
     {
@@ -416,7 +425,7 @@ impl DavInner {
     // internal dispatcher part 2.
     async fn handle2<ReqBody, ReqData, ReqError>(mut self, req: Request<ReqBody>) -> DavResult<Response<Body>>
     where
-        ReqBody: HttpBody<Data = ReqData, Error = ReqError>,
+        ReqBody: HttpBody<Data = ReqData, Error = ReqError> + Unpin,
         ReqData: Buf + Send + 'static,
         ReqError: StdError + Send + Sync + 'static,
     {
@@ -483,11 +492,11 @@ impl DavInner {
 
         // Not all methods accept a body.
         match method {
-            DavMethod::Put |
-            DavMethod::Patch |
-            DavMethod::PropFind |
-            DavMethod::PropPatch |
-            DavMethod::Lock => {},
+            DavMethod::Put
+            | DavMethod::Patch
+            | DavMethod::PropFind
+            | DavMethod::PropPatch
+            | DavMethod::Lock => {},
             _ => {
                 if body_data.len() > 0 {
                     return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into());

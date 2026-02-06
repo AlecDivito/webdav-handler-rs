@@ -410,7 +410,7 @@ impl DavFile for MemFsFile {
         .boxed()
     }
 
-    fn flush(&mut self) -> FsFuture<()> {
+    fn flush(&'_ mut self) -> FsFuture<'_, ()> {
         future::ok(()).boxed()
     }
 
