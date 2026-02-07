@@ -11,7 +11,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
-COPY . .
+
+# Copy Cargo files first to cache dependencies
+COPY Cargo.toml ./
+COPY server/Cargo.toml ./server/
+COPY server/src ./server/src
+COPY src ./src
+COPY examples ./examples
+
+# Build the server binary
 RUN cargo build --release -p webdav-server
 
 FROM ubuntu:24.04
