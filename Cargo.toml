@@ -30,6 +30,9 @@ features = ["full"]
 name = "webdav_handler"
 path = "src/lib.rs"
 
+[workspace]
+members = [".", "server"]
+
 [features]
 default = []
 actix-compat = [ "actix-web" ]

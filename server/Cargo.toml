@@ -1,0 +1,45 @@
+[package]
+name = "webdav-server"
+version = "0.1.0"
+edition = "2021"
+description = "WebDAV server with PAM authentication and per-user directories"
+license = "Apache-2.0"
+
+[[bin]]
+name = "webdav-server"
+path = "src/main.rs"
+
+[dependencies]
+webdav-handler = { path = ".." }
+
+# HTTP server
+hyper = { version = "1.8.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.20", features = ["server", "tokio"] }
+
+# Async runtime
+tokio = { version = "1", features = ["rt-multi-thread", "io-util", "net", "time", "sync", "macros"] }
+
+# PAM authentication
+pam = "0.7.0"
+
+# CLI parsing
+clap = { version = "4.4.8", features = ["derive"] }
+
+# HTTP header parsing
+headers = "0.4.1"
+
+# Credential hashing for cache
+sha2 = "0.10.8"
+
+# LRU cache
+lru = "0.16.3"
+
+# Fast mutex for cache
+parking_lot = "0.12.1"
+
+# Logging
+log = "0.4.20"
+env_logger = "0.11.8"
+
+# Error handling
+anyhow = "1.0.75"
