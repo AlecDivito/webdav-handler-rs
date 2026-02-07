@@ -1,3 +1,4 @@
+# Build stage
 FROM rust:1.93 AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -5,12 +6,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     pkg-config \
     libssl-dev \
-    libpam0g-dev \
-    libcap-dev \
-    quota \
+    musl-tools \
+    musl-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
+
+# Install musl target for static linking
+RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 
 # Copy Cargo files first to cache dependencies
 COPY Cargo.toml ./
@@ -19,64 +22,65 @@ COPY server/src ./server/src
 COPY src ./src
 COPY examples ./examples
 
-# Build the server binary
-RUN cargo build --release -p webdav-server
+# Copy the patch for crypto-glue
+COPY Cargo.toml ./Cargo.toml
 
-FROM ubuntu:24.04
+# Build the server binary for both architectures
+ARG TARGETARCH
+RUN if [ "$TARGETARCH" = "amd64" ]; then \
+    export PKG_CONFIG_ALLOW_CROSS=1 \
+    export OPENSSL_STATIC=1 \
+    export OPENSSL_DIR=/usr \
+    export OPENSSL_LIB_DIR=/usr/lib/x86_64-linux-gnu \
+    export OPENSSL_INCLUDE_DIR=/usr/include/openssl; \
+    cargo build --release -p webdav-server --target x86_64-unknown-linux-musl; \
+    elif [ "$TARGETARCH" = "arm64" ]; then \
+    export PKG_CONFIG_ALLOW_CROSS=1 \
+    export OPENSSL_STATIC=1 \
+    export OPENSSL_DIR=/usr \
+    export OPENSSL_LIB_DIR=/usr/lib/aarch64-linux-gnu \
+    export OPENSSL_INCLUDE_DIR=/usr/include/openssl; \
+    cargo build --release -p webdav-server --target aarch64-unknown-linux-musl; \
+    fi
 
-# Avoid prompts
-ENV DEBIAN_FRONTEND=noninteractive
+# Binary copy stage
+FROM alpine:3.19 AS binary
 
-ARG KANIDM_PPA_CHANNEL=stable
+ARG TARGETARCH
+COPY --from=builder /build/target /build/target
+RUN if [ "$TARGETARCH" = "amd64" ]; then \
+    cp /build/target/x86_64-unknown-linux-musl/release/webdav-server /webdav-server; \
+    elif [ "$TARGETARCH" = "arm64" ]; then \
+    cp /build/target/aarch64-unknown-linux-musl/release/webdav-server /webdav-server; \
+    fi
 
-# Install dependencies and Kanidm
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Runtime stage - Alpine
+FROM alpine:3.19
+
+# Install runtime dependencies
+RUN apk add --no-cache \
     ca-certificates \
-    curl \
-    gnupg2 \
-    tini \
-    libpam0g \
-    quota \
-    && mkdir -p /etc/apt/trusted.gpg.d \
-    && curl -s "https://kanidm.github.io/kanidm_ppa/kanidm_ppa.asc" \
-        | tee /etc/apt/trusted.gpg.d/kanidm_ppa.asc >/dev/null \
-    && distro_codename="$(. /etc/os-release && echo ${VERSION_CODENAME:-noble})" \
-    && curl -s "https://kanidm.github.io/kanidm_ppa/kanidm_ppa.list" \
-        | grep "${distro_codename}" | grep "${KANIDM_PPA_CHANNEL}" \
-        | tee /etc/apt/sources.list.d/kanidm_ppa.list >/dev/null \
-    && if [ ! -s /etc/apt/sources.list.d/kanidm_ppa.list ]; then \
-        echo "No Kanidm PPA entry found for ${distro_codename} (${KANIDM_PPA_CHANNEL})." >&2; \
-        exit 1; \
-    fi \
-    && apt-get update && apt-get install -y --no-install-recommends \
-    kanidm-unixd \
-    libpam-kanidm \
-    libnss-kanidm \
-    && if apt-cache show kanidm-unixd-tasks > /dev/null 2>&1; then \
-        apt-get install -y --no-install-recommends kanidm-unixd-tasks; \
-    fi \
-    && if apt-cache show kanidm-unixd-clients > /dev/null 2>&1; then \
-        apt-get install -y --no-install-recommends kanidm-unixd-clients; \
-    fi \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/cache/apk/*
 
-# Copy webdav-server binary from builder
-COPY --from=builder /build/target/release/webdav-server /usr/local/bin/webdav-server
+# Copy the binary from binary stage
+COPY --from=binary /webdav-server /webdav-server
 
-# Create necessary directories for WebDAV and Kanidm Unixd
-RUN mkdir -p /var/lib/dav /var/lib/dav/data \
-    /var/cache/kanidm-unixd /var/lib/kanidm-unixd /run/kanidm-unixd \
-    && chown -R www-data:www-data /var/lib/dav \
-    /var/cache/kanidm-unixd /var/lib/kanidm-unixd /run/kanidm-unixd
+# Make the binary executable
+RUN chmod +x /webdav-server
 
-# Copy configurations
-COPY docker/pam/webdav /etc/pam.d/webdav
+# Create non-root user
+RUN addgroup -g 55534 -S davuser && \
+    adduser -D -S -s /bin/sh -u 55534 -G davuser davuser
 
-# Entrypoint script
-COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+# Create data directory
+RUN mkdir -p /var/lib/dav/data && \
+    chown davuser:davuser /var/lib/dav/data
+
+# Switch to non-root user
+USER davuser
 
 # Expose WebDAV port
 EXPOSE 8080
 
-ENTRYPOINT ["/usr/bin/tini", "--", "/entrypoint.sh"]
+# Run the WebDAV server
+ENTRYPOINT ["/webdav-server"]

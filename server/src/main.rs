@@ -17,10 +17,9 @@ use lru::LruCache;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::task;
 use webdav_handler::{localfs::LocalFs, fakels::FakeLs, DavConfig, DavHandler};
 
-/// WebDAV server with PAM authentication and per-user directories
+/// WebDAV server with Kanidm authentication and per-user directories
 #[derive(Parser)]
 #[command(name = "webdav-server")]
 #[command(about = "WebDAV server with PAM authentication and per-user directories")]
@@ -33,9 +32,17 @@ struct Args {
     #[arg(short, long, default_value = "/var/lib/dav/data")]
     data_dir: PathBuf,
 
-    /// PAM service name (default: webdav)
-    #[arg(long, default_value = "webdav")]
-    pam_service: String,
+    /// Kanidm server URI (e.g., https://idm.example.com)
+    #[arg(long)]
+    kanidm_uri: String,
+
+    /// Kanidm CA certificate path (optional)
+    #[arg(long)]
+    kanidm_ca_cert: Option<PathBuf>,
+
+    /// Required groups for user validation (default: ["posix_group"])
+    #[arg(long, default_values = ["posix_group"])]
+    required_groups: Vec<String>,
 
     /// HTTP Basic auth realm (default: WebDAV)
     #[arg(long, default_value = "WebDAV")]
@@ -107,36 +114,38 @@ impl AuthCache {
 #[derive(Clone)]
 struct Server {
     data_dir: PathBuf,
-    pam_service: String,
+    kanidm_uri: String,
     realm: String,
     auth_cache: Option<AuthCache>,
     create_user_dirs: bool,
     no_auth: bool,
+    required_groups: Vec<String>,
 }
 
 impl Server {
-    fn new(args: &Args) -> Self {
+    fn new(args: &Args) -> Result<Self> {
         let auth_cache = if args.no_auth_cache {
             None
         } else {
             Some(AuthCache::new(args.auth_cache_ttl, args.auth_cache_size))
         };
 
-        Self {
+        Ok(Self {
             data_dir: args.data_dir.clone(),
-            pam_service: args.pam_service.clone(),
+            kanidm_uri: args.kanidm_uri.clone(),
             realm: args.realm.clone(),
             auth_cache,
             create_user_dirs: args.create_user_dirs,
             no_auth: args.no_auth,
-        }
+            required_groups: args.required_groups.clone(),
+        })
     }
 
     async fn handle_request(&self, req: hyper::Request<Incoming>) -> Result<Response<webdav_handler::body::Body>, Infallible> {
         log::info!("Handling {} {}", req.method(), req.uri());
         
         // Extract Basic auth header
-        let auth_result = if self.no_auth {
+        let auth_result: Result<String, ()> = if self.no_auth {
             // When auth is disabled, use a default guest user
             log::debug!("Authentication disabled, using guest user");
             Ok("guest".to_string())
@@ -158,28 +167,28 @@ impl Server {
                             log::debug!("Auth cache hit for user: {}", cached_user);
                             Ok(cached_user)
                         } else {
-                            // Cache miss, authenticate via PAM
-                            match self.authenticate_pam(&username, &password).await {
+                            // Cache miss, authenticate via Kanidm
+                            match self.authenticate_kanidm(&username, &password).await {
                                 Ok(()) => {
                                     cache.put(cache_key, username.clone());
-                                    log::debug!("PAM auth success for user: {}", username);
-                                    Ok(username)
+                                    log::debug!("Kanidm auth success for user: {}", username);
+                                    Ok(username.clone())
                                 }
                                 Err(e) => {
-                                    log::debug!("PAM auth failed for user: {} - {}", username, e);
+                                    log::debug!("Kanidm auth failed for user: {} - {}", username, e);
                                     Err(())
                                 }
                             }
                         }
                     } else {
                         // No caching, authenticate directly
-                        match self.authenticate_pam(&username, &password).await {
+                        match self.authenticate_kanidm(&username, &password).await {
                             Ok(()) => {
-                                log::debug!("PAM auth success for user: {}", username);
-                                Ok(username)
+                                log::debug!("Kanidm auth success for user: {}", username);
+                                Ok(username.clone())
                             }
                             Err(e) => {
-                                log::debug!("PAM auth failed for user: {} - {}", username, e);
+                                log::debug!("Kanidm auth failed for user: {} - {}", username, e);
                                 Err(())
                             }
                         }
@@ -237,29 +246,30 @@ impl Server {
         }
     }
 
-    async fn authenticate_pam(&self, username: &str, password: &str) -> Result<()> {
-        let service = self.pam_service.clone();
-        let username = username.to_string();
-        let password = password.to_string();
+    async fn authenticate_kanidm(&self, username: &str, password: &str) -> Result<()> {
+        // Create Kanidm client for this authentication
+        let mut client = kanidm_client::KanidmClientBuilder::new()
+            .address(self.kanidm_uri.clone())
+            .build()
+            .map_err(|e| anyhow::anyhow!("Failed to create Kanidm client: {:?}", e))?;
 
-        // Use spawn_blocking because PAM calls are synchronous and may block
-        task::spawn_blocking(move || {
-            let mut auth = pam::Authenticator::with_password(&service)
-                .map_err(|e| anyhow::anyhow!("PAM init failed: {}", e))?;
-            
-            auth.get_handler().set_credentials(&username, &password);
-            
-            auth.authenticate()
-                .map_err(|e| anyhow::anyhow!("PAM authentication failed: {}", e))?;
-            
-            // Optionally open session (not needed for WebDAV)
-            // auth.open_session()
-            //     .map_err(|e| anyhow::anyhow!("PAM session failed: {}", e))?;
-            
-            Ok(())
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("PAM task failed: {}", e))?
+        // First authenticate as anonymous to get a session
+        client.auth_anonymous().await
+            .map_err(|e| anyhow::anyhow!("Failed to authenticate as anonymous: {:?}", e))?;
+
+        // Now verify UNIX credentials using the anonymous session
+        let unix_result = client.idm_account_unix_cred_verify(username, password).await;
+        
+        match unix_result {
+            Ok(_) => {
+                log::debug!("User '{}' UNIX credentials verified successfully", username);
+                Ok(())
+            }
+            Err(e) => {
+                log::debug!("UNIX credential verification failed: {:?}", e);
+                Err(anyhow::anyhow!("Kanidm UNIX authentication failed: {:?}", e))
+            }
+        }
     }
 }
 
@@ -272,7 +282,8 @@ async fn main() -> Result<()> {
     log::info!("Starting WebDAV server with configuration:");
     log::info!("  Listen address: {}", args.listen);
     log::info!("  Data directory: {}", args.data_dir.display());
-    log::info!("  PAM service: {}", args.pam_service);
+    log::info!("  Kanidm URI: {}", args.kanidm_uri);
+    log::info!("  Required groups: {:?}", args.required_groups);
     log::info!("  Auth realm: {}", args.realm);
     log::info!("  Auth cache TTL: {} seconds", args.auth_cache_ttl);
     log::info!("  Auth cache size: {} entries", args.auth_cache_size);
@@ -286,7 +297,7 @@ async fn main() -> Result<()> {
         return Err(e.into());
     }
 
-    let server = Server::new(&args);
+    let server = Server::new(&args)?;
     let addr: SocketAddr = args.listen.parse()?;
 
     let listener = TcpListener::bind(addr).await?;

@@ -1,16 +1,36 @@
 # webdav-server
 
-A standalone WebDAV server with PAM authentication and per-user directories. Built on top of the `webdav-handler` library.
+A standalone WebDAV server with Kanidm authentication and per-user directories. Built on top of the `webdav-handler` library.
 
 ## Features
 
-- **PAM Authentication** - Authenticate users via PAM (works with Kanidm, LDAP, Unix accounts, etc.)
+- **Kanidm Authentication** - Direct Kanidm API authentication with group validation
 - **Per-user Directories** - Each authenticated user gets an isolated directory
-- **Auth Caching** - Configurable LRU cache to reduce PAM calls
+- **Auth Caching** - Configurable LRU cache to reduce authentication calls
 - **Kubernetes Ready** - Includes Dockerfile and Helm chart integration
-- **Framework Agnostic** - Works with any PAM module, not tied to specific identity providers
+- **Group-based Access Control** - Require users to be in specific groups
 
 ## Quick Start
+
+### Run Locally with Kanidm (idm.alecdivito.com)
+
+```bash
+mkdir -p /tmp/webdav-test
+# From root directory:
+RUST_LOG=debug cargo run -p webdav-server -- \
+  --listen 127.0.0.1:8080 \
+  --data-dir /tmp/webdav-test \
+  --kanidm-uri https://idm.alecdivito.com \
+  --required-groups posix_group
+
+# Or from server directory:
+cd server
+RUST_LOG=debug cargo run -- \
+  --listen 127.0.0.1:8080 \
+  --data-dir /tmp/webdav-test \
+  --kanidm-uri https://idm.alecdivito.com \
+  --required-groups posix_group
+```
 
 ### Run (without authentication for testing)
 
@@ -30,31 +50,15 @@ RUST_LOG=debug cargo run -- \
   --data-dir /tmp/webdav-test
 ```
 
-### Run with PAM authentication
-
-```bash
-mkdir -p /tmp/webdav-test
-# From root directory:
-cargo run -p webdav-server -- \
-  --listen 127.0.0.1:8080 \
-  --data-dir /tmp/webdav-test \
-  --pam-service webdav
-
-# Or from server directory:
-cd server
-cargo run -- \
-  --listen 127.0.0.1:8080 \
-  --data-dir /tmp/webdav-test \
-  --pam-service webdav
-```
-
 ### Build for production
 
 ```bash
 cargo build --release
 ./target/release/webdav-server \
   --listen 127.0.0.1:8080 \
-  --data-dir /tmp/webdav-test
+  --data-dir /tmp/webdav-test \
+  --kanidm-uri https://idm.alecdivito.com \
+  --required-groups posix_group
 ```
 
 ## Configuration
@@ -65,7 +69,9 @@ cargo build --release
 |--------|-------|---------|-------------|
 | `--listen` | `-l` | `0.0.0.0:8080` | Bind address |
 | `--data-dir` | `-d` | `/var/lib/dav/data` | Root data directory |
-| `--pam-service` | | `webdav` | PAM service name |
+| `--kanidm-uri` | | **Required** | Kanidm server URI |
+| `--kanidm-ca-cert` | | | Kanidm CA certificate path (optional) |
+| `--required-groups` | | `["posix_group"]` | Required groups for user validation |
 | `--realm` | | `WebDAV` | HTTP Basic auth realm |
 | `--auth-cache-ttl` | | `300` | Auth cache TTL in seconds |
 | `--auth-cache-size` | | `1000` | Max auth cache entries |
@@ -73,18 +79,42 @@ cargo build --release
 | `--create-user-dirs` | | `true` | Auto-create user directories |
 | `--no-auth` | | | Disable authentication (testing only) |
 
-### PAM Configuration
+### Local Development with idm.alecdivito.com
 
-Create a PAM service file (e.g., `/etc/pam.d/webdav`):
+For local development against your Kanidm instance:
 
 ```bash
-# For Kanidm
-auth    required    pam_kanidm.so
-account required    pam_kanidm.so
+# Basic setup
+cd server
+RUST_LOG=info cargo run -- \
+  --kanidm-uri https://idm.alecdivito.com \
+  --listen 127.0.0.1:8080 \
+  --data-dir /tmp/webdav-test
 
-# For Unix accounts
-auth    required    pam_unix.so
-account required    pam_unix.so
+# With multiple required groups
+RUST_LOG=debug cargo run -- \
+  --kanidm-uri https://idm.alecdivito.com \
+  --required-groups posix_group \
+  --required-groups webdav_users \
+  --listen 127.0.0.1:8080 \
+  --data-dir /tmp/webdav-test
+
+# With custom CA certificate
+RUST_LOG=debug cargo run -- \
+  --kanidm-uri https://idm.alecdivito.com \
+  --kanidm-ca-cert /path/to/ca.crt \
+  --listen 127.0.0.1:8080 \
+  --data-dir /tmp/webdav-test
+```
+
+### Testing with curl
+
+```bash
+# Test authentication (replace with your credentials)
+curl -v -u your_username:your_password http://localhost:8080/
+
+# Test without authentication (if --no-auth is enabled)
+curl -v http://localhost:8080/
 ```
 
 ## Directory Structure
@@ -108,22 +138,32 @@ Each user can only access their own directory. Path traversal is prevented by th
 
 1. Client sends `Authorization: Basic base64(user:pass)` header
 2. Server checks auth cache first (if enabled)
-3. If cache miss, authenticate via PAM using `pam::Authenticator`
-4. On success, cache the result and create user directory
-5. Build per-user `LocalFs` rooted at `{data_dir}/{username}/`
-6. Handle WebDAV request with user-specific filesystem
+3. If cache miss, authenticate via Kanidm API
+4. Fetch user groups and validate against required groups
+5. On success, cache the result and create user directory
+6. Build per-user `LocalFs` rooted at `{data_dir}/{username}/`
+7. Handle WebDAV request with user-specific filesystem
 
 ## Docker Deployment
 
-### Build Image
+### Build with Kanidm (Simplified)
+
+```bash
+# Build the simplified image
+docker build -f Dockerfile.kanidm -t webdav-kanidm .
+
+# Run with Kanidm connection
+docker run -p 8080:8080 \
+  -v /path/to/data:/var/lib/dav/data \
+  webdav-kanidm \
+  --kanidm-uri https://idm.alecdivito.com \
+  --required-groups posix_group
+```
+
+### Legacy Build (with PAM)
 
 ```bash
 docker build -t webdav-server .
-```
-
-### Run with Kanidm
-
-```bash
 docker run -p 8080:8080 \
   -v /path/to/data:/var/lib/dav/data \
   -v /etc/pam.d:/etc/pam.d:ro \
@@ -133,7 +173,15 @@ docker run -p 8080:8080 \
 
 ## Kubernetes Deployment
 
-Use the provided Helm chart:
+### New Kanidm-based Deployment
+
+```bash
+helm install webdav ./helm \
+  --set webdav.kanidmUri=https://idm.alecdivito.com \
+  --set webdav.requiredGroups="{posix_group,webdav_users}"
+```
+
+### Legacy PAM-based Deployment
 
 ```bash
 helm install webdav ./helm \
@@ -153,22 +201,17 @@ helm install webdav ./helm \
 curl -v http://localhost:8080/
 ```
 
-### With PAM (using pam_permit.so for testing)
-
-Create `/etc/pam.d/webdav-test`:
-```
-auth    required    pam_permit.so
-account required    pam_permit.so
-```
+### With Kanidm (using your idm.alecdivito.com)
 
 ```bash
 # Start server
 ./target/release/webdav-server \
-  --pam-service webdav-test \
+  --kanidm-uri https://idm.alecdivito.com \
+  --required-groups posix_group \
   --data-dir /tmp/test
 
-# Test with curl (any username/password works)
-curl -v -u testuser:testpass http://localhost:8080/
+# Test with curl (use your actual credentials)
+curl -v -u your_username:your_password http://localhost:8080/
 ```
 
 ### WebDAV Client Testing
@@ -192,28 +235,36 @@ sudo mount -t davfs http://localhost:8080/ /mnt/webdav
 
 ## Security Considerations
 
-1. **PAM Configuration** - Ensure your PAM service file is secure
-2. **Directory Permissions** - User directories are created with 0700 permissions
-3. **Auth Cache TTL** - Shorter TTLs reduce window for revoked users
-4. **TLS** - Use TLS termination in reverse proxy for production
-5. **Container Security** - Run with minimal privileges, drop capabilities
+1. **Kanidm Configuration** - Ensure your Kanidm instance is secure and accessible
+2. **Group Validation** - Use appropriate groups for access control
+3. **Directory Permissions** - User directories are created with 0700 permissions
+4. **Auth Cache TTL** - Shorter TTLs reduce window for revoked users
+5. **TLS** - Use TLS termination in reverse proxy for production
+6. **Container Security** - Run with minimal privileges, drop capabilities
 
 ## Performance
 
-- **Auth Caching** - Reduces PAM calls from every request to cache hits
-- **Async PAM** - PAM calls run in `spawn_blocking` to avoid blocking tokio
+- **Auth Caching** - Reduces Kanidm API calls from every request to cache hits
+- **Async Authentication** - Kanidm calls are async and non-blocking
 - **LRU Cache** - Bounded memory usage with configurable size
 
 ## Troubleshooting
 
-### PAM Issues
+### Kanidm Connection Issues
 
 ```bash
-# Test PAM directly
-sudo -u www-data pamtester webdav alice authenticate
+# Test Kanidm connectivity
+curl -v https://idm.alecdivito.com/
 
-# Check PAM logs
-tail -f /var/log/auth.log | grep pam
+# Check certificate issues
+openssl s_client -connect idm.alecdivito.com:443
+```
+
+### Authentication Issues
+
+Disable auth cache temporarily to debug authentication:
+```bash
+./target/release/webdav-server --no-auth-cache --kanidm-uri https://idm.alecdivito.com
 ```
 
 ### Permission Issues
@@ -226,19 +277,14 @@ ls -la /var/lib/dav/
 sudo chown -R www-data:www-data /var/lib/dav/
 ```
 
-### Cache Issues
-
-Disable auth cache temporarily to debug PAM issues:
-```bash
-./target/release/webdav-server --no-auth-cache
-```
-
 ## Development
 
 ### Run in Debug Mode
 
 ```bash
-RUST_LOG=debug ./target/release/webdav-server --data-dir /tmp/test
+RUST_LOG=debug cargo run -p webdav-server -- \
+  --kanidm-uri https://idm.alecdivito.com \
+  --data-dir /tmp/test
 ```
 
 ### Test with Litmus
